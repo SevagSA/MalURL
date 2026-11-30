@@ -26,12 +26,12 @@ def _get_model():
     if _model is None:
         if not MODEL_PATH.exists():
             raise FileNotFoundError(f"Model not found at {MODEL_PATH}. Run python -m ml.train first.")
-    _model = joblib.load(MODEL_PATH)
+        _model = joblib.load(MODEL_PATH)
     return _model
 
 def predict_url(url: str, strictness: str | None = None) -> dict:
     """Predict if a URL is benign or malicious"""
-    level = (strictness or os.getenv("STRICTNESS", "medium")).lower()
+    level = (strictness or os.getenv("STRICTNESS_LEVEL") or os.getenv("STRICTNESS", "medium")).lower()
     if level not in STRICTNESS:
         raise ValueError(f"Level '{level}' not valid. Use: {list(STRICTNESS.keys())}")
 
