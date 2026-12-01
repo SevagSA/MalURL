@@ -101,25 +101,50 @@ The mitmproxy addon is located at `proxy/malurl_guard.py`.
 
 For local browser testing, configure Firefox to use the proxy:
 
-```text
-HTTP Proxy: 127.0.0.1
-Port: 8080
+
+Do this in Kali:
+
+### **1. Start mitmproxy**
+
+In your terminal:
+
+```
+mitmproxy --listen-host 127.0.0.1 --listen-port 8082
 ```
 
-If port `8080` is already in use, start the stack with another host port:
+Keep it running.
 
-```bash
-PROXY_PORT=8082 docker compose up --build
+### **2. Configure Firefox proxy**
+
+1. Open Firefox.
+2. Go to `Settings` → `General` → `Network Settings`.
+3. Click **Settings...**
+4. Select **Manual proxy configuration**.
+5. Enter:
+   - HTTP Proxy: `127.0.0.1`
+   - Port: `8082`
+   - Check **Also use this proxy for HTTPS**
+6. Click OK.
+
+### **3. Import mitmproxy certificate**
+
+1\. Open a second terminal:
+
+```
+firefox http://mitm.it
 ```
 
-Then configure Firefox to use:
+2. Download the **Firefox certificate** (or CA certificate).
+3. In Firefox, go to:
 
-```text
-HTTP Proxy: 127.0.0.1
-Port: 8082
-```
+`Settings` → `Privacy & Security` → `Certificates` → `View Certificates`.
 
-Import `certs/mitmproxy-ca-cert.pem` into Firefox and trust it to identify websites.
+4. Under **Authorities**, click **Import**.
+5. Select the downloaded certificate.
+6. Check **Trust this CA to identify websites**.
+7. Click OK.
+
+&#x20;Your Firefox traffic should now pass through mitmproxy, including HTTPS.
 
 To verify interception, open an HTTPS website and check the proxy logs:
 
