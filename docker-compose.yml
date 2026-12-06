@@ -38,9 +38,13 @@ services:
     ports: ["${BACKEND_PORT:-8000}:8000"]
     environment:
       STRICTNESS_LEVEL: medium
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # from .env; empty = LLM second opinion off
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LABELS_PATH: /app/state/labels.jsonl # Used for storing labels and verdicts - to retrain models with ai labels.
     volumes:
       - ./backend:/app/backend
       - ./ml:/app/ml
+      - ./state:/app/state                       # labels, verdicts (never commit)
       #- ./pipeline:/app/pipeline
       #- ./utils.py:/app/utils.py
       #- ./env:/app/env          # trained models (*.pkl, never commit)
