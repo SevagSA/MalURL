@@ -1,0 +1,13 @@
+{
+    "corporate_domains": [
+        "corp.test"
+    ],
+    "password_hashes": [
+        {
+            "algorithm": "sha256",
+            "iterations": 600000,
+            "salt": "c1079c3504c2555be5e0fdf3d7e5b21a",
+            "hash": "44b0f2760755cff7fdf4a710014e4abd769f37eac8e7a584dc285d2ceea52831"
+        }
+    ]
+}

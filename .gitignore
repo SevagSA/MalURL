@@ -239,3 +239,8 @@ data/processed/*
 certs/
 firefox-profile/
 captures/
+
+# Canary store db
+canary-data/
+canaries-backup.db
+canaries.db

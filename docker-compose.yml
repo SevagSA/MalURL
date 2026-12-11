@@ -27,7 +27,8 @@ services:
     ports: ["${PROXY_PORT:-8080}:8080"]
     volumes:
       - ./proxy:/addon:ro
-      - ./certs:/home/mitmproxy/.mitmproxy   # your own CA - never commit or share
+      - ./certs:/home/mitmproxy/.mitmproxy
+      - ./canary-data:/data
     environment:
       BACKEND_URL: http://backend:8000/analyze
     depends_on: [backend]
