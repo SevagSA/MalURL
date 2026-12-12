@@ -54,3 +54,13 @@ def test_balancing():
     df, report = build_dataset(observations, max_class_ratio=1.5)
     counts = df["label"].value_counts()
     assert counts.max() <= int(counts.min() * 1.5)
+
+
+def test_mixed_type_meta_columns_save(tmp_path):
+    observations = make_observations(30, seed=7)
+    for i, o in enumerate(observations):
+        o["phish_id"] = 12345 + i if o["label"] == 1 else ""
+        o["tranco_rank"] = i if o["label"] == 0 else ""
+    df, report = build_dataset(observations, max_class_ratio=None, workers=2)
+    path = save_dataset(df, report, tmp_path / "ds.parquet")
+    assert len(load_dataset(path)) == len(df)

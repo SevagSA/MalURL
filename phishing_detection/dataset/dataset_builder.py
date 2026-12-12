@@ -19,7 +19,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import multiprocessing
+import os
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
@@ -58,22 +61,39 @@ def observation_to_row(obs: dict) -> dict:
     return row
 
 
+def _safe_row(obs: dict) -> dict | None:
+    try:
+        return observation_to_row(obs)
+    except Exception:
+        return None
+
+
 def build_dataset(observations: Iterable[dict], dedupe_content: bool = True,
-                  max_class_ratio: float | None = 1.5, seed: int = config.RANDOM_STATE) -> tuple[pd.DataFrame, dict]:
+                  max_class_ratio: float | None = 1.5, seed: int = config.RANDOM_STATE,
+                  workers: int | None = None) -> tuple[pd.DataFrame, dict]:
     observations = list(observations)
     phishing_domains = {registered_domain(o.get("url", "")) for o in observations if int(o.get("label", 0)) == 1}
     reasons: Counter = Counter()
-    rows = []
+    valid = []
     for obs in observations:
         ok, reason = validate_observation(obs, phishing_domains)
         reasons[f"{'phish' if int(obs['label']) == 1 else 'benign'}:{reason}"] += 1
-        if not ok:
-            continue
-        try:
-            rows.append(observation_to_row(obs))
-        except Exception as exc:  # never let one broken page stop the build
+        if ok:
+            valid.append(obs)
+    workers = workers or os.cpu_count() or 1
+    if workers > 1 and len(valid) >= 50:
+        ctx = multiprocessing.get_context("spawn")   # fork + threads (xgboost) can deadlock
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+            results = list(pool.map(_safe_row, valid, chunksize=8))
+    else:
+        results = [_safe_row(o) for o in valid]
+    rows = []
+    for obs, row in zip(valid, results):
+        if row is None:  # never let one broken page stop the build
             reasons["extract_error"] += 1
-            log.warning("feature extraction failed for %s: %s", obs.get("url"), exc)
+            log.warning("feature extraction failed for %s", obs.get("url"))
+        else:
+            rows.append(row)
     df = pd.DataFrame(rows)
     report: dict = {"observations": len(observations), "validation": dict(reasons)}
     if df.empty:
@@ -117,6 +137,10 @@ def save_dataset(df: pd.DataFrame, report: dict, path: Path = config.DATASET_PAR
     path.parent.mkdir(parents=True, exist_ok=True)
     feats = feature_columns(df)
     df[feats] = df[feats].astype(np.float32)
+    # Provenance columns mix numbers and blanks (e.g. PhishTank ids vs Tranco
+    # rows): store them as text so Parquet gets one type per column.
+    meta = [c for c in df.columns if c.startswith("meta_") and df[c].dtype == object]
+    df[meta] = df[meta].fillna("").astype(str)
     if path.suffix == ".csv":
         df.to_csv(path, index=False)
     else:
