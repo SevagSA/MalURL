@@ -1,0 +1,5 @@
+# Collected data and trained models are generated locally, never committed.
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
