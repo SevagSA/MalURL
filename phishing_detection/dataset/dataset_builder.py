@@ -73,10 +73,14 @@ def build_dataset(observations: Iterable[dict], dedupe_content: bool = True,
                   workers: int | None = None) -> tuple[pd.DataFrame, dict]:
     observations = list(observations)
     phishing_domains = {registered_domain(o.get("url", "")) for o in observations if int(o.get("label", 0)) == 1}
+    # Tranco domains count as legitimate destinations: a phishing URL that now
+    # redirects to one of them (takedown / cloaking) is not a phishing sample.
+    legit_domains = {registered_domain(o.get("url", "")) for o in observations
+                     if int(o.get("label", 0)) == 0 and o.get("source") == "tranco"}
     reasons: Counter = Counter()
     valid = []
     for obs in observations:
-        ok, reason = validate_observation(obs, phishing_domains)
+        ok, reason = validate_observation(obs, phishing_domains, legit_domains)
         reasons[f"{'phish' if int(obs['label']) == 1 else 'benign'}:{reason}"] += 1
         if ok:
             valid.append(obs)

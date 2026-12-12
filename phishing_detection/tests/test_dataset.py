@@ -64,3 +64,11 @@ def test_mixed_type_meta_columns_save(tmp_path):
     df, report = build_dataset(observations, max_class_ratio=None, workers=2)
     path = save_dataset(df, report, tmp_path / "ds.parquet")
     assert len(load_dataset(path)) == len(df)
+
+
+def test_phish_redirecting_to_tranco_site_is_dropped():
+    benign = obs("https://acl.lu/", 0)
+    benign["source"] = "tranco"
+    phish = obs("http://mycmcm-renewlu.com/", 1, final_url="https://www.acl.lu/")
+    df, report = build_dataset([benign, phish], max_class_ratio=None)
+    assert report["validation"].get("phish:phish_redirects_to_legit_site") == 1
