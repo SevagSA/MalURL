@@ -244,6 +244,35 @@ result = analyze_website(url, html, request_headers, response_headers)
   `PHISHDET_ALLOW_BELOW` / `PHISHDET_BLOCK_AT`. Scores are not assumed to be calibrated probabilities:
   the training set is balanced and real traffic is not — check the calibration table in `report.md`.
 
+## Pre-trained model (use it without retraining)
+
+`models/html_xgb/` holds the model trained on 2026-12-12 with real data (PhishTank 4,000 URLs → 835 live
+pages; Tranco 700 domains + internal/login pages; final dataset 1,300 pages from 724 domains):
+
+| File | What it is |
+|---|---|
+| `model.json` | XGBoost booster (native format, loads with any xgboost ≥ 2) |
+| `metadata.json` | feature order, decision thresholds, training params, library versions — **required** by the predictor |
+| `metrics.json`, `report.md` | validation/test metrics, calibration, top features |
+| `feature_importance.csv` | gain and mean \|SHAP\| per feature |
+
+Test set (260 pages, domains unseen in training): ROC-AUC 0.975, PR-AUC 0.967; at the BLOCK threshold
+(0.722) precision 0.930, recall 0.894, FPR 0.045. Thresholds: ALLOW < 0.094 ≤ SUSPICIOUS < 0.722 ≤ BLOCK.
+These numbers are probably somewhat optimistic: several top features (few links, long host/path) partly
+separate "homepage of a big site" from "standalone page on an odd host". The dataset, raw pages and the
+per-URL test predictions are deliberately **not** in git (they contain live phishing URLs).
+
+Loading it needs nothing else: `analyze_website()` loads `phishing_detection/models/html_xgb/` by default.
+
+```python
+from phishing_detection.inference.predictor import analyze_website, PhishingPredictor
+analyze_website(url, html, request_headers, response_headers)          # default model
+PhishingPredictor("path/to/other_model_dir").analyze(url, html)         # another model
+```
+
+or from the CLI: `python -m phishing_detection.main analyze --url URL --html-file page.html`.
+Retraining (`main.py train`) overwrites this folder; use `--out` to write elsewhere.
+
 ## Integration with the proxy/backend
 
 The backend's `/analyze` already accepts an optional `html` field and returns `band` with the same
@@ -265,8 +294,8 @@ to learn the fusion.
 
 ## Known gaps / next steps
 
-* The pipeline has only been run end to end on **synthetic** pages; real PhishTank/Tranco collection has
-  to run on a machine with normal internet access. The real metrics will come from that run.
+* First real run done (see "Pre-trained model"); more phishing samples and more legitimate login pages
+  would make the benign class more realistic. Collection must run on a machine with normal internet access.
 * No visual (screenshot/logo) similarity, no runtime JS behaviour (by design: no JS execution).
 * `res_known_malicious_*` uses an offline blocklist interface; URLhaus/PhishTank/URL-model adapters still
   have to be written against `ReputationProvider`.
