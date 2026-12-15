@@ -47,7 +47,8 @@ docker compose up -d --build
 curl.exe http://localhost:8000/health    # must show "html_model": true
 ```
 
-`docker compose logs -f proxy backend` shows the decisions live.
+`docker compose logs -f proxy backend` shows the decisions live. The proxy caches URL verdicts for 1 hour: after
+changing the backend, the allow-list or any threshold, run `docker compose restart proxy backend`.
 
 **Antivirus that inspects HTTPS (Avast, Kaspersky, ...)**: if HTTPS sites fail with certificate errors in the
 proxy log, set `SSL_INSECURE=true` in `.env` and run `docker compose up -d` again (lab only). Avast's Web Shield
