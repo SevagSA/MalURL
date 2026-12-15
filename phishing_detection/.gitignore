@@ -1,0 +1,14 @@
+# Collected data is generated locally and never committed (it contains live phishing pages).
+data/*
+!data/.gitkeep
+# Models are generated locally, except the shared reference model in models/html_xgb/
+# (only the files the predictor needs plus its reports; no predictions with URLs).
+models/*
+!models/.gitkeep
+!models/html_xgb/
+models/html_xgb/*
+!models/html_xgb/model.json
+!models/html_xgb/metadata.json
+!models/html_xgb/metrics.json
+!models/html_xgb/report.md
+!models/html_xgb/feature_importance.csv
