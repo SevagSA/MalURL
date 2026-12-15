@@ -81,17 +81,16 @@ def _strip(url: str) -> str:
 
 
 async def _form_page_band(flow: http.HTTPFlow) -> tuple[str, str]:
-    """Band of the page the login form was on: Referer page, else host, else ask the backend.
+    """Band of the page the login form was on (Referer), else of the URL the form posts to.
 
-    Asking the backend covers forms on pages the proxy never scored, e.g. a tab the
-    browser restored from its cache after the proxy was restarted.
+    A page the proxy has not scored (served from the browser cache as 304, a tab restored
+    after a proxy restart, or a cross-site form whose Referer is only the origin) is scored
+    from its URL on the spot. The band of the receiving host is never used: it may be
+    "safe" while the form page is not.
     """
     page = _strip(flow.request.headers.get("referer", "")) or _strip(flow.request.pretty_url)
     if page in _page_band:
         return _page_band[page], page
-    host = flow.request.pretty_host.lower()
-    if host in _host_band:
-        return _host_band[host], page
     try:
         res = await asyncio.to_thread(_post, {"url": page}, 3)
         band = res.get("band", "unsure")
