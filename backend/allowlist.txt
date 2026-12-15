@@ -1,0 +1,32 @@
+# Domains the gateway trusts without scoring (subdomains included). One registered domain per line.
+# A company would list its own domains and the services it uses. Edit, then: docker compose restart backend
+# Leave out free-hosting/user-content domains (e.g. github.io, googleusercontent.com, blogspot.com,
+# firebaseapp.com, workers.dev): phishing is hosted there.
+upc.edu
+google.com
+google.es
+gstatic.com
+googleapis.com
+youtube.com
+microsoft.com
+microsoftonline.com
+live.com
+office.com
+office365.com
+github.com
+githubassets.com
+paypal.com
+paypalobjects.com
+wikipedia.org
+wikimedia.org
+apple.com
+icloud.com
+amazon.com
+amazon.es
+mozilla.org
+mozilla.net
+firefox.com
+bbc.com
+bbc.co.uk
+bbci.co.uk
+linkedin.com

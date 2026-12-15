@@ -11,10 +11,13 @@ Two models score the page:
 
 Fusion (see combine_scores):
     probability = HTML_WEIGHT * html_score + (1 - HTML_WEIGHT) * url_score   (default weight 0.6)
-    band        = phishing if probability >= BAND_HIGH or the HTML model alone says BLOCK
-                  (its own threshold from models/html_xgb/metadata.json), else safe / unsure
-                  from BAND_LOW / BAND_HIGH (0.3 / 0.7).
+    band        = phishing if probability >= BAND_HIGH or the HTML score alone >= HTML_OVERRIDE
+                  (default 0.9), else safe / unsure from BAND_LOW / BAND_HIGH (0.3 / 0.7).
 Without HTML the band comes from the URL score alone.
+
+Allow-list: hosts in ALLOWLIST_FILE (default backend/allowlist.txt, one registered domain per
+line, subdomains included) are answered "safe" without running the models, as a company
+gateway would do for its own and well-known services.
 
 The response keeps the original URL-model fields and adds:
     url_probability   URL model score
@@ -37,12 +40,40 @@ from ml.predict import predict_url
 
 app = FastAPI(title="MalURL Guard backend")
 
+
+@app.on_event("startup")
+def warm_up() -> None:
+    """Load both models now, so the first page does not hit the proxy's timeout."""
+    try:
+        predict_url("https://example.com/")
+    except Exception as exc:
+        log.warning("URL model not loaded at startup: %s", exc)
+    html_predictor()
+
 # Score bands. Starting guess, tune on validation data.
 BAND_LOW = float(os.getenv("BAND_LOW", "0.3"))
 BAND_HIGH = float(os.getenv("BAND_HIGH", "0.7"))
 HTML_WEIGHT = float(os.getenv("HTML_WEIGHT", "0.6"))
 HTML_MODEL = os.getenv("HTML_MODEL", "1") == "1"
 MAX_HTML_CHARS = int(os.getenv("MAX_HTML_CHARS", "2000000"))
+HTML_OVERRIDE = float(os.getenv("HTML_OVERRIDE", "0.9"))
+ALLOWLIST_FILE = os.getenv("ALLOWLIST_FILE", os.path.join(os.path.dirname(__file__), "allowlist.txt"))
+
+
+def load_allowlist(path: str) -> set[str]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {l.split("#")[0].strip().lower().lstrip(".") for l in f if l.split("#")[0].strip()}
+    except OSError:
+        return set()
+
+
+ALLOWLIST = load_allowlist(ALLOWLIST_FILE)
+
+
+def allowlisted(host: str) -> bool:
+    parts = host.split(".")
+    return any(".".join(parts[i:]) in ALLOWLIST for i in range(len(parts)))
 
 log = logging.getLogger("uvicorn.error")
 _html_predictor = None
@@ -71,7 +102,7 @@ def combine_scores(url_score: float, html: dict | None) -> tuple[float, str]:
         return url_score, score_band(url_score)
     prob = HTML_WEIGHT * html["phishing_probability"] + (1 - HTML_WEIGHT) * url_score
     band = score_band(prob)
-    if html.get("band") == "phishing":
+    if html["phishing_probability"] >= HTML_OVERRIDE:
         band = "phishing"
     return round(prob, 4), band
 
@@ -90,12 +121,18 @@ def health() -> dict:
     return {"status": "ok", "llm_enabled": llm_review.llm_enabled(), "llm_model": llm_review.MODEL,
             "html_model": bool(pred), "html_model_error": _html_error,
             "html_thresholds": pred.engine.decide(0.0)["thresholds"] if pred else None,
-            "bands": {"low": BAND_LOW, "high": BAND_HIGH, "html_weight": HTML_WEIGHT}}
+            "bands": {"low": BAND_LOW, "high": BAND_HIGH, "html_weight": HTML_WEIGHT,
+                      "html_override": HTML_OVERRIDE},
+            "allowlist_size": len(ALLOWLIST)}
 
 
 @app.post("/analyze")
 def analyze(request: dict, background: BackgroundTasks) -> dict:
     url = request.get("url", "")
+    host = (urlparse(url if "://" in url else f"http://{url}").hostname or "").lower()
+    if host and allowlisted(host):
+        return {"prediction": "benign", "probability": 0.0, "url_probability": None, "html": None,
+                "band": "safe", "source": "allowlist", "llm": None}
     result = predict_url(url=url, strictness=request.get("strictness"))
     url_score = result["probability"]
 
@@ -110,7 +147,6 @@ def analyze(request: dict, background: BackgroundTasks) -> dict:
             log.warning("HTML model failed on %s: %s", url, exc)
     fused, band = combine_scores(url_score, html_result)
     result = {**result, "url_probability": url_score, "probability": fused, "html": html_result}
-    host = (urlparse(url if "://" in url else f"http://{url}").hostname or "").lower()
 
     verdict = None
     if band == "unsure" and host and llm_review.llm_enabled():

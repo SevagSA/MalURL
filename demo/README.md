@@ -22,8 +22,13 @@ Firefox ──► proxy (mitmproxy, proxy/malurl_guard.py) ──► website
 | Canary | form/JSON POST with a password field | never blocks: replaces the password on hosts whose last band was `unsure` |
 
 Fused score = `0.6 × HTML score + 0.4 × URL score` (`HTML_WEIGHT`). Band: `< 0.3` safe, `0.3–0.7` unsure,
-`≥ 0.7` phishing. A page is also `phishing` when the HTML model alone is above its own BLOCK threshold
-(0.72, chosen on validation data, in `phishing_detection/models/html_xgb/metadata.json`).
+`≥ 0.7` phishing. A page is also `phishing` when the HTML score alone is ≥ 0.9 (`HTML_OVERRIDE`).
+
+**Allow-list** (`backend/allowlist.txt`): hosts of these domains (subdomains included) are `safe` without
+running the models, like a company gateway does for its own and well-known services. Without it, the first
+test on a real PC blocked 5 of 10 legitimate sites (GitHub, Google Accounts, Microsoft and PayPal login pages by
+the URL model; Wikipedia by the HTML model). Say this honestly in the presentation: the allow-list hides the
+models' false positives on big brands, it does not fix them.
 Static files (images, CSS, JS, fonts) skip the backend to keep pages fast.
 
 Every decision is appended to `captures/verdicts.jsonl` (stage, URL score, HTML score, fused score,
@@ -84,7 +89,8 @@ host `proxy`, port `8080`, and import the CA the same way.
 | `HTML_WEIGHT` | 0.6 | weight of the HTML model in the fused score |
 | `BAND_LOW`, `BAND_HIGH` | 0.3, 0.7 | band limits for the fused score |
 | `URL_BLOCK_BAND` | phishing | `unsure` blocks on the URL alone from 0.3 (more false positives); `off` leaves all blocking to the HTML stage |
-| `PHISHDET_ALLOW_BELOW`, `PHISHDET_BLOCK_AT` | from metadata.json | the HTML model's own thresholds |
+| `HTML_OVERRIDE` | 0.9 | HTML score that blocks on its own, whatever the URL score |
+| `ALLOWLIST_FILE` | backend/allowlist.txt | trusted domains, empty file = score everything |
 | `HTML_CHECK` (proxy) / `HTML_MODEL` (backend) | 1 | `0` turns the HTML stage off (URL model only), for comparisons |
 | `CANARY` | 1 | `0` forwards passwords untouched |
 
@@ -94,4 +100,7 @@ host `proxy`, port `8080`, and import the CA the same way.
   (homepage-vs-kit bias, see `phishing_detection/models/html_xgb/report.md`).
 * The URL model has false positives on long benign URLs, which is why the URL stage only blocks at ≥ 0.7.
 * The HTML stage sees the HTML the server returned, not what JavaScript builds afterwards.
-* Canary passwords are generated but not yet stored or watched for reuse.
+* Canary passwords are generated but not yet stored or watched for reuse. On a legitimate site that ends up
+  `unsure` (and is not allow-listed) the login fails, because the site receives the canary.
+* The first request after starting the stack can take a few seconds (models loading); open one page before
+  the demo.

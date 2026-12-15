@@ -51,6 +51,7 @@ services:
       BAND_HIGH: ${BAND_HIGH:-0.7}
       HTML_MODEL: ${HTML_MODEL:-1}            # Carlos's HTML/JS XGBoost model (phishing_detection/)
       HTML_WEIGHT: ${HTML_WEIGHT:-0.6}        # fused = w*html + (1-w)*url
+      HTML_OVERRIDE: ${HTML_OVERRIDE:-0.9}    # HTML score that blocks on its own
     volumes:
       - ./backend:/app/backend
       - ./ml:/app/ml
