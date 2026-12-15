@@ -8,9 +8,10 @@ Two checks per page, both answered by the backend (/analyze):
                   which runs the URL model AND the HTML/JS model and fuses the scores.
                   Fused band "phishing" -> the page is replaced by the block page.
 
-Credential canary (Ipek): when a login form is submitted to a host whose last band was
-"unsure", the password is replaced by a unique CANARY_... value before it leaves the
-gateway. "safe" hosts get the real password; "phishing" hosts never get that far.
+Credential canary (Ipek): when a password is submitted from a page (Referer) whose band
+is not "safe", it is replaced by a unique CANARY_... value before it leaves the gateway.
+A page the proxy has not scored yet (e.g. restored from the browser cache) is scored
+from its URL on the spot.
 
 Settings (environment variables):
   BACKEND_URL     default http://backend:8000/analyze
@@ -71,7 +72,33 @@ BLOCK_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Blocked 
 </body></html>"""
 
 _url_cache: dict[str, tuple[float, dict]] = {}
-_host_band: dict[str, str] = {}   # last band seen per host (for the canary decision)
+_page_band: dict[str, str] = {}   # band of each page URL (HTML stage, or URL stage if blocked)
+_host_band: dict[str, str] = {}   # last band seen per host (fallback)
+
+
+def _strip(url: str) -> str:
+    return url.split("#", 1)[0]
+
+
+async def _form_page_band(flow: http.HTTPFlow) -> tuple[str, str]:
+    """Band of the page the login form was on: Referer page, else host, else ask the backend.
+
+    Asking the backend covers forms on pages the proxy never scored, e.g. a tab the
+    browser restored from its cache after the proxy was restarted.
+    """
+    page = _strip(flow.request.headers.get("referer", "")) or _strip(flow.request.pretty_url)
+    if page in _page_band:
+        return _page_band[page], page
+    host = flow.request.pretty_host.lower()
+    if host in _host_band:
+        return _host_band[host], page
+    try:
+        res = await asyncio.to_thread(_post, {"url": page}, 3)
+        band = res.get("band", "unsure")
+    except Exception:
+        band = "unsure"   # backend down: protect the password
+    _page_band[page] = band
+    return band, page
 
 
 # --------------------------------------------------------------------------- helpers
@@ -156,12 +183,13 @@ class MalURLGuard:
         url = flow.request.pretty_url
         host = flow.request.pretty_host.lower()
 
-        # Credential canary: login submitted to a host we are unsure about.
-        if CANARY and flow.request.method.upper() in ("POST", "PUT", "PATCH") \
-                and _host_band.get(host) == "unsure" and _swap_password(flow):
-            log.warning(f"[MalURL] password replaced by canary for {host}")
-            _log({"ts": time.time(), "url": url, "stage": "canary", "band": "unsure",
-                  "verdict": "canary"})
+        # Credential canary: password sent from a page that is not "safe".
+        if CANARY and flow.request.method.upper() in ("POST", "PUT", "PATCH"):
+            form_band, page = await _form_page_band(flow)
+            if form_band != "safe" and _swap_password(flow):
+                log.warning(f"[MalURL] password replaced by canary ({form_band} page {page})")
+                _log({"ts": time.time(), "url": url, "page": page, "stage": "canary",
+                      "band": form_band, "verdict": "canary"})
 
         if not _is_document_request(flow):
             flow.metadata["malurl_skip"] = True
@@ -191,7 +219,7 @@ class MalURLGuard:
               "url_prob": result.get("probability"), "ms": round(ms, 1), "source": source})
 
         if blocked:
-            _host_band[host] = "phishing"
+            _host_band[host] = _page_band[_strip(url)] = "phishing"
             flow.response = http.Response.make(403, _block_page(url, "URL", result),
                                                {**_headers(result, "url", ms), "Content-Type": "text/html; charset=utf-8"})
         elif SINKHOLE:
@@ -224,7 +252,7 @@ class MalURLGuard:
                 log.warning(f"[MalURL] HTML check failed for {url}: {exc}")
             ms = (time.perf_counter() - start) * 1000
             band = result.get("band", "safe")
-            _host_band[host] = band
+            _host_band[host] = _page_band[_strip(url)] = band
             html_res = result.get("html") or {}
             _log({"ts": time.time(), "client": flow.client_conn.peername[0], "url": url, "stage": stage,
                   "verdict": "block" if band == "phishing" else "allow", "band": band,

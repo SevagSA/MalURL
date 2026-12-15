@@ -19,7 +19,7 @@ Firefox ──► proxy (mitmproxy, proxy/malurl_guard.py) ──► website
 |---|---|---|
 | URL | every page request, before contacting the server | URL score ≥ 0.7 (`URL_BLOCK_BAND=phishing`; `unsure` = ≥ 0.3) |
 | HTML/JS | every HTML document that came back (status 200, ≤ 2 MB) | fused band is `phishing` |
-| Canary | form/JSON POST with a password field | never blocks: replaces the password on hosts whose last band was `unsure` |
+| Canary | form/JSON POST with a password field | never blocks: replaces the password when the page with the form (Referer) is not `safe` |
 
 Fused score = `0.6 × HTML score + 0.4 × URL score` (`HTML_WEIGHT`). Band: `< 0.3` safe, `0.3–0.7` unsure,
 `≥ 0.7` phishing. A page is also `phishing` when the HTML score alone is ≥ 0.9 (`HTML_OVERRIDE`).
