@@ -1,0 +1,19 @@
+# label,url   (label: benign | phishing). Lines starting with # are ignored.
+# Local pages (always work, no internet needed):
+benign,http://demo-site:8090/
+benign,http://demo-site:8090/intranet-login.html
+phishing,http://demo-site:8090/office365-signin.html
+# expected: NOT blocked (band unsure); submitting its form sends a CANARY_ password instead of yours
+phishing,http://demo-site:8090/account-review.html
+# Real benign sites:
+benign,https://www.google.com/
+benign,https://www.wikipedia.org/
+benign,https://github.com/login
+benign,https://www.upc.edu/
+benign,https://www.bbc.com/news
+benign,https://login.microsoftonline.com/
+benign,https://accounts.google.com/
+benign,https://www.paypal.com/signin
+# Live phishing: these die within hours. Right before the demo, add 5-10 fresh ones with
+#   python demo/demo_check.py --fetch-openphish 10
+# (needs internet; run it with SINKHOLE=0 only if you accept contacting the real phishing servers)

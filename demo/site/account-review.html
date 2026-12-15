@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Account review</title>
+<link rel="icon" href="/favicon.ico"></head>
+<body>
+<nav><a href="/">Home</a> <a href="/help">Help</a> <a href="/contact">Contact</a></nav>
+<aside>Help topics: <a href="/help/password">Password</a> <a href="/help/2fa">Two-factor</a> <a href="/help/devices">Devices</a> <a href="/help/sessions">Sessions</a>
+<a href="/help/email">E-mail</a> <a href="/help/billing">Billing</a> <a href="/help/privacy">Privacy</a> <a href="/help/close">Close account</a></aside>
+<h2>Account review required</h2>
+<p>We noticed unusual activity. Please confirm your password to continue.</p>
+<form action="/confirm" method="post">
+  <input type="text" name="user" placeholder="Username">
+  <input type="password" name="password" placeholder="Password">
+  <input type="submit" value="Continue">
+</form>
+<footer>&copy; 2026 <a href="/terms">Terms</a> <a href="/privacy">Privacy</a></footer>
+</body></html>

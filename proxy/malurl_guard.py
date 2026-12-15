@@ -1,102 +1,245 @@
-"""mitmproxy addon - PLACEHOLDER.  Owner: Ipek.
+"""MalURL Guard mitmproxy addon.  Owners: Ipek (proxy, canary), demo integration.
 
-Right now the proxy only passes traffic through.
-TODO: for each request, send the URL to BACKEND_URL (env var) and block bad ones.
+Two checks per page, both answered by the backend (/analyze):
+
+  1. request()  - before contacting the server, POST {"url"} to the backend.
+                  URL band "phishing" -> block page (HTTP 403), the server is never contacted.
+  2. response() - for HTML documents only, POST {"url", "html", headers} to the backend,
+                  which runs the URL model AND the HTML/JS model and fuses the scores.
+                  Fused band "phishing" -> the page is replaced by the block page.
+
+Credential canary (Ipek): when a login form is submitted to a host whose last band was
+"unsure", the password is replaced by a unique CANARY_... value before it leaves the
+gateway. "safe" hosts get the real password; "phishing" hosts never get that far.
+
+Settings (environment variables):
+  BACKEND_URL     default http://backend:8000/analyze
+  URL_BLOCK_BAND  band that blocks at the URL stage: phishing (default), unsure, or off
+  HTML_CHECK      1 = run the HTML stage (default 1)
+  CANARY          1 = swap passwords on "unsure" hosts (default 1)
+  FAIL_OPEN       1 = allow traffic if the backend is down (default 1)
+  SINKHOLE        1 = never contact real servers; allowed requests get a stub page
+  VERDICT_LOG     default /captures/verdicts.jsonl (one JSON line per decision)
+
+Responses carry X-MalURL-Verdict / X-MalURL-Band / X-MalURL-Prob / X-MalURL-Stage headers.
 After editing: docker compose restart proxy
 """
-from mitmproxy import http, ctx
-from urllib.parse import parse_qs, urlencode
+from __future__ import annotations
+
+import asyncio
+import html as html_lib
 import json
+import logging
+import os
 import secrets
+import time
+import urllib.request
+from urllib.parse import parse_qs, urlencode
 
-PASSWORD_FIELDS = {
-    "password",
-    "passwd",
-    "pwd",
-    "pass",
-    "passcode",
-}
-def generate_canary():
-    return "CANARY_" + secrets.token_urlsafe(12)
+from mitmproxy import http
 
-def replace_password_with_canary(flow: http.HTTPFlow):
-    request = flow.request
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://backend:8000/analyze")
+URL_BLOCK_BANDS = {"phishing": {"phishing"}, "unsure": {"phishing", "unsure"}, "off": set()}[
+    os.environ.get("URL_BLOCK_BAND", "phishing")]
+HTML_CHECK = os.environ.get("HTML_CHECK", "1") == "1"
+CANARY = os.environ.get("CANARY", "1") == "1"
+FAIL_OPEN = os.environ.get("FAIL_OPEN", "1") == "1"
+SINKHOLE = os.environ.get("SINKHOLE", "0") == "1"
+LOG_FILE = os.environ.get("VERDICT_LOG", "/captures/verdicts.jsonl")
+CACHE_TTL = 3600           # seconds
+log = logging.getLogger("malurl")
+MAX_HTML_BYTES = 2_000_000  # bigger pages skip the HTML stage
 
-    if request.method.upper() not in {"POST", "PUT", "PATCH"}:
-        return False
+# Requests that are never documents: skip the backend for them to keep pages fast.
+STATIC_EXT = (".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+              ".woff", ".woff2", ".ttf", ".otf", ".eot", ".map", ".mp4", ".webm", ".mp3")
 
-    content_type = request.headers.get("content-type", "").lower()
+PASSWORD_FIELDS = {"password", "passwd", "pwd", "pass", "passcode"}
 
-    # HTML form
-    if "application/x-www-form-urlencoded" in content_type:
-        try:
-            body = parse_qs(
-                request.get_text(strict=False),
-                keep_blank_values=True
-            )
+BLOCK_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Blocked by MalURL Guard</title></head>
+<body style="font-family:sans-serif;max-width:44em;margin:4em auto;line-height:1.5">
+<h1>&#128721; Blocked by MalURL Guard</h1>
+<p>This page was classified as <b>phishing</b> at the <b>{stage}</b> check.</p>
+<p><code>{url}</code></p>
+<table style="border-collapse:collapse">
+<tr><td>URL model score</td><td><b>{url_prob}</b></td></tr>
+<tr><td>HTML/JS model score</td><td><b>{html_prob}</b></td></tr>
+<tr><td>Combined score</td><td><b>{prob}</b></td></tr>
+</table>
+{indicators}
+<p style="color:#666">If you think this is a mistake, contact your network administrator.</p>
+</body></html>"""
 
-            for field in body.keys():
-                if field.lower() in PASSWORD_FIELDS:
-                    canary = generate_canary()
-                    body[field] = [canary]
+_url_cache: dict[str, tuple[float, dict]] = {}
+_host_band: dict[str, str] = {}   # last band seen per host (for the canary decision)
 
-                    request.text = urlencode(
-                        body,
-                        doseq=True
-                    )
 
-                    ctx.log.info(
-                        f"[MalURL] Credential detected: "
-                        f"type=form field={field}"
-                    )
+# --------------------------------------------------------------------------- helpers
+def _post(payload: dict, timeout: float) -> dict:
+    req = urllib.request.Request(BACKEND_URL, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
 
-                    ctx.log.info(
-                        "[MalURL] Password replaced with unique canary"
-                    )
 
-                    return True
+def _log(entry: dict) -> None:
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
 
-        except Exception as e:
-            ctx.log.warn(f"Could not parse form body: {e}")
 
-    # JSON
-    if "application/json" in content_type:
-        try:
-            body = request.json()
+def _fmt(p) -> str:
+    return "-" if p is None else f"{float(p):.2f}"
 
+
+def _block_page(url: str, stage: str, result: dict) -> str:
+    html_res = result.get("html") or {}
+    items = "".join(f"<li>{html_lib.escape(t)}</li>" for t in html_res.get("indicators", [])[:5])
+    llm = result.get("llm") or {}
+    if result.get("source") == "llm":
+        items += "".join(f"<li>LLM: {html_lib.escape(r)}</li>" for r in llm.get("reasons", [])[:3])
+    return BLOCK_PAGE.format(
+        stage=stage, url=html_lib.escape(url),
+        url_prob=_fmt(result.get("url_probability", result.get("probability"))),
+        html_prob=_fmt(html_res.get("phishing_probability")),
+        prob=_fmt(result.get("probability")),
+        indicators=f"<p>Why:</p><ul>{items}</ul>" if items else "",
+    )
+
+
+def _is_document_request(flow: http.HTTPFlow) -> bool:
+    dest = flow.request.headers.get("sec-fetch-dest", "")
+    if dest:
+        return dest in ("document", "iframe", "frame")
+    return not flow.request.path.split("?")[0].lower().endswith(STATIC_EXT)
+
+
+def _headers(result: dict, stage: str, ms: float) -> dict:
+    return {"X-MalURL-Verdict": "block" if result.get("band") in ("phishing",) else "allow",
+            "X-MalURL-Band": str(result.get("band", "unknown")),
+            "X-MalURL-Prob": _fmt(result.get("probability")),
+            "X-MalURL-Stage": stage, "X-MalURL-Ms": f"{ms:.1f}"}
+
+
+def _swap_password(flow: http.HTTPFlow) -> bool:
+    """Replace any password field in a form/JSON body by a unique canary. True if swapped."""
+    req = flow.request
+    ctype = req.headers.get("content-type", "").lower()
+    try:
+        if "application/x-www-form-urlencoded" in ctype:
+            body = parse_qs(req.get_text(strict=False), keep_blank_values=True)
+            fields = [k for k in body if k.lower() in PASSWORD_FIELDS]
+            for k in fields:
+                body[k] = ["CANARY_" + secrets.token_urlsafe(12)]
+            if fields:
+                req.text = urlencode(body, doseq=True)
+            return bool(fields)
+        if "application/json" in ctype:
+            body = req.json()
             if isinstance(body, dict):
-                for field in body.keys():
-                    if str(field).lower() in PASSWORD_FIELDS:
-                        canary = generate_canary()
-                        body[field] = canary
-
-                        request.text = json.dumps(body)
-
-                        ctx.log.info(
-                            f"[MalURL] Credential detected: "
-                            f"type=json field={field}"
-                        )
-
-                        ctx.log.info(
-                            "[MalURL] Password replaced with unique canary"
-                        )
-
-                        return True
-
-        except Exception as e:
-            ctx.log.warn(f"Could not parse JSON body: {e}")
-
+                fields = [k for k in body if str(k).lower() in PASSWORD_FIELDS]
+                for k in fields:
+                    body[k] = "CANARY_" + secrets.token_urlsafe(12)
+                if fields:
+                    req.text = json.dumps(body)
+                return bool(fields)
+    except Exception as exc:
+        log.warning(f"[MalURL] could not parse credential body: {exc}")
     return False
 
 
-def request(flow: http.HTTPFlow) -> None:
-    ctx.log.info(f"Protocol: {flow.request.scheme}")
-    ctx.log.info(f"Host: {flow.request.host}")
-    ctx.log.info(f"URL: {flow.request.pretty_url}")
-    ctx.log.info(f"Method: {flow.request.method}")
-    ctx.log.info(
-        f"Content-Type: "
-        f"{flow.request.headers.get('content-type', '')}"
-    )
+# --------------------------------------------------------------------------- addon
+class MalURLGuard:
+    async def request(self, flow: http.HTTPFlow) -> None:
+        url = flow.request.pretty_url
+        host = flow.request.pretty_host.lower()
 
-    replace_password_with_canary(flow)
+        # Credential canary: login submitted to a host we are unsure about.
+        if CANARY and flow.request.method.upper() in ("POST", "PUT", "PATCH") \
+                and _host_band.get(host) == "unsure" and _swap_password(flow):
+            log.warning(f"[MalURL] password replaced by canary for {host}")
+            _log({"ts": time.time(), "url": url, "stage": "canary", "band": "unsure",
+                  "verdict": "canary"})
+
+        if not _is_document_request(flow):
+            flow.metadata["malurl_skip"] = True
+            return
+
+        start = time.perf_counter()
+        cached = _url_cache.get(url)
+        if cached and time.time() - cached[0] < CACHE_TTL:
+            result, source = cached[1], "cache"
+        else:
+            try:
+                result = await asyncio.to_thread(_post, {"url": url}, 3)
+                _url_cache[url] = (time.time(), result)
+                source = "backend"
+            except Exception as exc:
+                result = {"band": "safe" if FAIL_OPEN else "phishing", "probability": None,
+                          "error": str(exc)}
+                source = "error"
+        ms = (time.perf_counter() - start) * 1000
+
+        band = result.get("band", "safe")
+        _host_band.setdefault(host, band)
+        blocked = band in URL_BLOCK_BANDS
+        flow.metadata["malurl"] = {"result": result, "ms": ms}
+        _log({"ts": time.time(), "client": flow.client_conn.peername[0], "url": url, "stage": "url",
+              "verdict": "block" if blocked else "allow", "band": band,
+              "url_prob": result.get("probability"), "ms": round(ms, 1), "source": source})
+
+        if blocked:
+            _host_band[host] = "phishing"
+            flow.response = http.Response.make(403, _block_page(url, "URL", result),
+                                               {**_headers(result, "url", ms), "Content-Type": "text/html; charset=utf-8"})
+        elif SINKHOLE:
+            flow.response = http.Response.make(
+                200, "<h1>MalURL Guard sinkhole: allowed, but not fetched</h1>",
+                {**_headers(result, "url", ms), "Content-Type": "text/html"})
+
+    async def response(self, flow: http.HTTPFlow) -> None:
+        info = flow.metadata.get("malurl")
+        if not info or flow.response is None or "X-MalURL-Stage" in flow.response.headers:
+            return  # skipped request, or our own block/sinkhole page
+        result, ms = info["result"], info["ms"]
+        stage = "url"
+
+        ctype = flow.response.headers.get("content-type", "").lower()
+        body = flow.response.raw_content or b""
+        if HTML_CHECK and flow.request.method == "GET" and "text/html" in ctype \
+                and flow.response.status_code == 200 \
+                and 0 < len(body) <= MAX_HTML_BYTES:
+            url = flow.request.pretty_url
+            host = flow.request.pretty_host.lower()
+            start = time.perf_counter()
+            payload = {"url": url, "html": flow.response.get_text(strict=False) or "",
+                       "request_headers": dict(flow.request.headers),
+                       "response_headers": dict(flow.response.headers)}
+            try:
+                result = await asyncio.to_thread(_post, payload, 8)
+                stage = "html"
+            except Exception as exc:
+                log.warning(f"[MalURL] HTML check failed for {url}: {exc}")
+            ms = (time.perf_counter() - start) * 1000
+            band = result.get("band", "safe")
+            _host_band[host] = band
+            html_res = result.get("html") or {}
+            _log({"ts": time.time(), "client": flow.client_conn.peername[0], "url": url, "stage": stage,
+                  "verdict": "block" if band == "phishing" else "allow", "band": band,
+                  "url_prob": result.get("url_probability"),
+                  "html_prob": html_res.get("phishing_probability"),
+                  "prob": result.get("probability"), "indicators": html_res.get("indicators"),
+                  "llm": (result.get("llm") or {}).get("verdict"), "ms": round(ms, 1)})
+            if band == "phishing":
+                flow.response = http.Response.make(
+                    403, _block_page(url, "HTML/JS", result),
+                    {**_headers(result, "html", ms), "Content-Type": "text/html; charset=utf-8"})
+                return
+
+        for k, v in _headers(result, stage, ms).items():
+            flow.response.headers[k] = v
+
+
+addons = [MalURLGuard()]
